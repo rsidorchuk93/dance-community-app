@@ -115,6 +115,7 @@ const route = (method, pattern, handler) => routes.push({ method, pattern, handl
 route('GET', /^\/api\/health$/, () => ({ ok: true, inviteRequired: !!getSetting('inviteRequired', false) }));
 
 route('POST', /^\/api\/register$/, async ({ body, ip }) => {
+  limit('reg:all', 300, 3600e3);
   limit('reg:' + ip, 40, 3600e3); // a whole class may sign up from one studio network
   const name = text(body.name, 'Имя', 1, 40);
   const email = text(body.email, 'Почта', 3, 254).toLowerCase();
@@ -139,6 +140,7 @@ route('POST', /^\/api\/register$/, async ({ body, ip }) => {
 route('POST', /^\/api\/login$/, async ({ body, ip }) => {
   const email = String(body.email || '').trim().toLowerCase();
   limit('login:' + ip + ':' + email, 10, 600e3);
+  limit('login:' + email, 30, 900e3); // also per account, in case the visitor address cannot be trusted
   const m = db.prepare('SELECT * FROM members WHERE email = ?').get(email);
   // Hash even when the account is unknown, so the answer takes the same time either way.
   const hash = await hashPassword(String(body.password || ''), m ? m.pass_salt : 'no-such-account');

@@ -52,6 +52,14 @@ Going live, in order:
 4. In the owner panel, decide whether registration needs an invitation code. Without codes, anyone with the link can register.
 5. Back up the database file regularly: it holds every account and message.
 
+## Hosting
+
+The repository is ready for hosts that build from a `Dockerfile`. The container listens on port 8080 and keeps the database in `/data`, which must be a persistent disk. The container setup was checked by running the server with the same settings; the image build itself and both host files below have not been run on the hosts yet.
+
+- **Amvera Cloud (Russian host, the safer choice for members in Russia).** `amvera.yml` is included. Create a project, connect this repository in the project's «Репозиторий» tab (or push the code to the project's own git address), add the variable `OWNER_KEY`, and switch on the free domain.
+- **Render.** `render.yaml` is included: https://render.com/deploy?repo=https://github.com/rsidorchuk93/dance-community-app creates the service with a 1 GB disk and generates `OWNER_KEY` (read it on the service's Environment page). The disk needs a paid plan. Render sits behind Cloudflare, which providers in Russia have throttled since June 2025, so check from Russia before relying on it.
+- **Any server with Docker.** `docker build -t dance-app . && docker run -d --restart always -p 80:8080 -v dance-data:/data -e OWNER_KEY="..." dance-app`, with HTTPS in front.
+
 Things to know before real members join:
 
 - Email addresses are not confirmed, and there is no "forgot password" email. A member who forgets her password asks the teacher, who issues a temporary one from the owner panel.

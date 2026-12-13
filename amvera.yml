@@ -1,0 +1,11 @@
+# Amvera Cloud: build from the Dockerfile, keep the database on the persistent /data storage.
+meta:
+  environment: docker
+  toolchain:
+    name: docker
+    version: latest
+build:
+  dockerfile: Dockerfile
+run:
+  persistenceMount: /data
+  containerPort: 8080
