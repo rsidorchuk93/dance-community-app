@@ -121,3 +121,9 @@ form.card ol{padding-left:22px}
 .steps.plain li{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:40px;padding:6px 12px}
 .prog .now{background:#F6E1EA}
 .prog a:first-child{border-radius:15px 15px 0 0}.prog a:last-child{border-radius:0 0 15px 15px}
+.when{font-size:11px;opacity:.65;align-self:flex-end}
+.btn[disabled]{opacity:.6}
+.rows>a{color:inherit;text-decoration:none}
+.own-item{padding:12px 16px;border-bottom:1px solid #EADDE4;display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}
+.own-item:last-child{border-bottom:0}
+.code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:17px;font-weight:700;letter-spacing:.08em;user-select:all}

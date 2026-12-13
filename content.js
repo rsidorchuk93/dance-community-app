@@ -38,6 +38,8 @@ window.CONTENT = {
 
   // Where feedback goes. Fill in one: a Telegram username without @, or an email address.
   // While both are empty, feedback is only saved on the member's device.
+  // Address of the server, only if it runs on a different address than this site. Leave empty otherwise.
+  api: '',
   contact: { telegram: '', email: '' },
 
   // Optional link to an existing Telegram group, for example 'https://t.me/+AbCdEf'.

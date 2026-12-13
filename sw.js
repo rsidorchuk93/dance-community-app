@@ -1,7 +1,7 @@
 // Offline support. Pages, scripts and styles are fetched fresh when online and fall back to the
 // saved copy when offline; fonts and the icon are served from the saved copy first.
-var CACHE = 'danceapp-0.3';
-var CORE = ['./', 'index.html', 'styles.css', 'content.js', 'app.js', 'icon.svg', 'manifest.webmanifest',
+var CACHE = 'danceapp-0.4';
+var CORE = ['./', 'index.html', 'styles.css', 'content.js', 'app.js', 'icon.svg', 'manifest.webmanifest', 'owner.html', 'owner.js',
   'fonts/manrope-cyrillic-400-normal.woff2',
   'fonts/manrope-cyrillic-600-normal.woff2',
   'fonts/manrope-cyrillic-700-normal.woff2',
@@ -25,7 +25,7 @@ self.addEventListener('activate', function (e) {
 
 self.addEventListener('fetch', function (e) {
   var url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.indexOf('/videos/') !== -1) { return; }
+  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.indexOf('/videos/') !== -1 || url.pathname.indexOf('/api/') !== -1) { return; }
   var keep = function (res) {
     if (res && res.ok) { var copy = res.clone(); caches.open(CACHE).then(function (c) { c.put(e.request, copy); }); }
     return res;

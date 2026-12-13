@@ -1,0 +1,12 @@
+{
+  "name": "dance-community-app",
+  "version": "0.4.0",
+  "private": true,
+  "description": "Dance, stretching and meditation classes with a women's community",
+  "scripts": {
+    "start": "node server/server.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}

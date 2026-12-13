@@ -3,21 +3,184 @@
 
   var C = window.CONTENT;
   var KEY = 'danceapp.v2';
-  var VERSION = '0.3';
+  var VERSION = '0.4';
   var CATS = [['dance', C.catNames.dance], ['stretch', C.catNames.stretch], ['meditate', C.catNames.meditate], ['programs', 'Программы'], ['saved', 'Избранное']];
   var EMBED_HOSTS = ['rutube.ru', 'vk.com', 'vkvideo.ru', 'www.youtube.com', 'www.youtube-nocookie.com', 'player.vimeo.com'];
   var LEVELS = ['Все'].concat(C.levels);
 
-  // Kept between visits on this device only; nothing is sent to a server.
-  var state = { profile: null, saved: {}, done: {}, last: null, mine: {}, reported: {}, blocked: {}, feedback: [], pay: 'card', emailOn: true, sound: true, log: [] };
-  try {
-    var stored = JSON.parse(localStorage.getItem(KEY) || 'null');
-    if (stored && typeof stored === 'object') { Object.keys(state).forEach(function (k) { if (stored[k] !== undefined) { state[k] = stored[k]; } }); }
-  } catch (e) { /* private mode or bad data: start fresh */ }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* ignore */ } }
+  // Kept between visits on this device. With a server (see "server mode" below) the progress is also saved to the account.
+  function freshState() { return { profile: null, saved: {}, done: {}, last: null, mine: {}, reported: {}, blocked: {}, feedback: [], pay: 'card', emailOn: true, sound: true, log: [] }; }
+  var state = freshState();
+  function store(key, value) { try { if (value === null) { localStorage.removeItem(key); } else { localStorage.setItem(key, value); } } catch (e) { /* private mode */ } }
+  function stored(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+  function storedJson(key) { try { return JSON.parse(stored(key) || 'null'); } catch (e) { return null; } }
+  (function () {
+    var s = storedJson(KEY);
+    if (s && typeof s === 'object') { Object.keys(state).forEach(function (k) { if (s[k] !== undefined) { state[k] = s[k]; } }); }
+  })();
+  function save() {
+    store(KEY, JSON.stringify(state));
+    if (mode === 'server' && token) { store(KEY + '.dirty', '1'); clearTimeout(syncTimer); syncTimer = setTimeout(pushState, 1500); }
+  }
+
+  // ---------- server mode ----------
+  // When the site is served by server/server.js, accounts, progress, chat and feedback are real and shared.
+  // On plain static hosting there is no api/health, and the app stays a single-device demo.
+  var API = (C.api || '').replace(/\/+$/, '');
+  var SYNCED = ['saved', 'done', 'last', 'log', 'blocked', 'reported', 'sound'];
+  var mode = stored(KEY + '.mode');            // 'demo', 'server' or null while unknown
+  var token = stored(KEY + '.token') || '';
+  var me = storedJson(KEY + '.me');            // { id, name, email, role }
+  var offline = false, inviteRequired = false, syncTimer = null;
+  var baseUpdates = C.updates.slice(), baseVideos = {};
+  C.classes.forEach(function (c) { baseVideos[c.id] = c.video || ''; });
+  if (mode !== 'server') { token = ''; me = null; }
+  if (mode === 'server' && !(token && me)) { token = ''; me = null; state = freshState(); }
+
+  function api(method, path, body, keepalive) {
+    var headers = {};
+    if (body) { headers['Content-Type'] = 'application/json'; }
+    if (token) { headers.Authorization = 'Bearer ' + token; }
+    var sentWith = token;
+    return fetch((API ? API + '/' : '') + 'api' + path, { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store', keepalive: !!keepalive }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (res.ok) { return data; }
+        var err = new Error(data.error || 'Что-то пошло не так. Попробуйте ещё раз.');
+        err.status = res.status;
+        // The session ended or the account was switched off: back to the sign-in screen.
+        if (res.status === 401 && sentWith && sentWith === token) { signOutLocal(); ui.joinMode = 'login'; render(false); }
+        throw err;
+      });
+    }, function () {
+      var err = new Error('Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.');
+      err.status = 0;
+      throw err;
+    });
+  }
+  function pushState(keepalive) {
+    clearTimeout(syncTimer); syncTimer = null;
+    if (!token) { return; }
+    var s = {};
+    SYNCED.forEach(function (k) { s[k] = state[k]; });
+    api('PUT', '/me/state', { state: s }, keepalive).then(function () { if (!syncTimer) { store(KEY + '.dirty', null); } }, function () { /* stays marked as unsent and goes with the next change or visit */ });
+  }
+  function applyAccount(member, serverState) {
+    me = member;
+    store(KEY + '.me', JSON.stringify(me));
+    if (serverState) {
+      var next = freshState();
+      SYNCED.forEach(function (k) { if (serverState[k] !== undefined && serverState[k] !== null && typeof serverState[k] === typeof next[k]) { next[k] = serverState[k]; } });
+      if (serverState.last && typeof serverState.last === 'object') { next.last = serverState.last; }
+      if (!Array.isArray(next.log)) { next.log = []; }
+      state = next;
+    }
+    state.profile = { name: me.name };
+    store(KEY, JSON.stringify(state));
+  }
+  function signIn(data) {
+    token = data.token;
+    store(KEY + '.token', token);
+    store(KEY + '.dirty', null);
+    applyAccount(data.member, data.state || {});
+  }
+  function signOutLocal() {
+    clearTimeout(syncTimer); syncTimer = null;
+    token = ''; me = null; state = freshState();
+    store(KEY + '.token', null); store(KEY + '.me', null); store(KEY + '.dirty', null); store(KEY, JSON.stringify(state));
+    chatStop();
+    ui.passOpen = false; ui.deleteOpen = false; ui.sent = false; ui.formError = ''; ui.formNote = '';
+  }
+  function applyContent(extra) {
+    if (!extra || typeof extra !== 'object') { return; }
+    C.updates = (Array.isArray(extra.updates) ? extra.updates : []).concat(baseUpdates);
+    C.classes.forEach(function (c) { c.video = (extra.videos && extra.videos[c.id]) || baseVideos[c.id]; });
+  }
+  function banner() {
+    var el = document.querySelector('.demo');
+    if (!el) { return; }
+    if (mode === 'server') { el.hidden = !offline; el.textContent = 'Нет связи с сервером. Занятия работают, а чат и вход появятся, когда вернётся интернет.'; }
+    else { el.hidden = mode !== 'demo'; }
+  }
+  function setMode(next) { mode = next; store(KEY + '.mode', next); banner(); }
+  function connect() {
+    var timeout = new Promise(function (resolve, reject) { setTimeout(function () { reject(new Error('timeout')); }, 6000); });
+    Promise.race([fetch((API ? API + '/' : '') + 'api/health', { cache: 'no-store' }), timeout]).then(function (res) {
+      return res.ok ? res.json() : null;
+    }).then(function (health) {
+      if (!health || health.ok !== true) {
+        // Static hosting: no server behind the site.
+        if (mode === 'server') { signOutLocal(); }
+        setMode('demo'); render(false); return;
+      }
+      var wasDemo = mode !== 'server';
+      if (wasDemo) { token = ''; me = null; state = freshState(); store(KEY, JSON.stringify(state)); }
+      offline = false; inviteRequired = !!health.inviteRequired;
+      setMode('server');
+      api('GET', '/content').then(function (extra) { store(KEY + '.content', JSON.stringify(extra)); applyContent(extra); render(true); }, function () {});
+      if (!token) { render(wasDemo ? false : true); return; }
+      if (stored(KEY + '.dirty')) { pushState(); render(true); return; }
+      api('GET', '/me').then(function (d) { applyAccount(d.member, d.state); render(true); }, function () {});
+    }, function () {
+      // No answer at all: keep what we knew. A first visit without a connection falls back to the demo.
+      if (mode === 'server') { offline = true; banner(); render(true); }
+      else { mode = mode || 'demo'; banner(); render(false); }
+    });
+  }
+
+  // The open chat topic in server mode: messages are loaded from the server and refreshed every few seconds.
+  var chat = { topic: null, list: [], last: 0, loaded: false, error: '', timer: null, busy: false };
+  function chatStop() {
+    if (chat.timer) { clearInterval(chat.timer); }
+    chat = { topic: null, list: [], last: 0, loaded: false, error: '', timer: null, busy: false };
+  }
+  function chatOpen(id) {
+    if (chat.topic === id) { return; }
+    chatStop();
+    chat.topic = id;
+    chat.timer = setInterval(chatPoll, 5000);
+    chatPoll();
+  }
+  function chatMerge(list) {
+    list.forEach(function (m) { if (!byId(chat.list, m.id)) { chat.list.push(m); } });
+    chat.list.sort(function (a, b) { return a.id - b.id; });
+  }
+  function chatPoll() {
+    var c = chat;
+    if (c.busy || document.hidden || !token || !c.topic) { return; }
+    c.busy = true;
+    api('GET', '/topics/' + c.topic + '/messages?after=' + c.last).then(function (d) {
+      c.busy = false;
+      if (c !== chat) { return; }
+      var alive = {}, before = c.list.length;
+      d.alive.forEach(function (id) { alive[id] = true; });
+      c.list = c.list.filter(function (m) { return m.id < d.aliveFrom || alive[m.id]; });
+      var known = c.list.length;
+      chatMerge(d.messages);
+      d.messages.forEach(function (m) { if (m.id > c.last) { c.last = m.id; } });
+      var changed = !c.loaded || c.error || known !== before || c.list.length !== known;
+      c.loaded = true; c.error = '';
+      if (changed) { paintMessages(); }
+    }, function (e) {
+      c.busy = false;
+      if (c === chat && !c.loaded && e.status !== 401) { c.error = e.message; paintMessages(); }
+    });
+  }
+  function paintMessages() {
+    var box = document.getElementById('msgs'), t = byId(C.topics, chat.topic);
+    if (!box || !t) { return; }
+    var atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    box.innerHTML = messagesHtml(t);
+    if (atBottom) { box.scrollTop = box.scrollHeight; }
+  }
+  function when(iso) {
+    var d = new Date(iso), now = new Date();
+    if (isNaN(d)) { return ''; }
+    var time = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+    return dayKey(d) === dayKey(now) ? time : d.getDate() + '.' + ('0' + (d.getMonth() + 1)).slice(-2) + ' ' + time;
+  }
 
   // View-only state, reset on reload.
-  var ui = { updateOpen: false, cat: 'dance', level: 'Все', rulesOpen: false, menuId: null, manageOpen: false, sent: false, sentLink: '', needText: false, joinError: '' };
+  var ui = { updateOpen: false, cat: 'dance', level: 'Все', rulesOpen: false, menuId: null, manageOpen: false, sent: false, sentLink: '', needText: false, joinError: '', joinMode: 'register', busy: false, passOpen: false, deleteOpen: false, formError: '', formNote: '', chatError: '' };
   // The guided session that is open: class id, step index, seconds left, running, finished.
   var player = null, ticker = null, wakeLock = null, audio = null;
 
@@ -157,9 +320,31 @@
 
   function joinScreen() {
     var rules = C.rules.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('');
-    return '<main class="scroll"><section class="tint" style="margin-top:20px"><div class="kicker">ТАНЦЫ · РАСТЯЖКА · МЕДИТАЦИЯ</div>' +
+    var intro = '<main class="scroll"><section class="tint" style="margin-top:20px"><div class="kicker">ТАНЦЫ · РАСТЯЖКА · МЕДИТАЦИЯ</div>' +
       '<h1>Добро пожаловать в «' + esc(C.app.nameAccusative) + '»</h1>' +
-      '<p>Занятия ' + esc(C.app.teacherGenitive) + ' в удобное время и тёплое сообщество женщин, которые танцуют для себя.</p></section>' +
+      '<p>Занятия ' + esc(C.app.teacherGenitive) + ' в удобное время и тёплое сообщество женщин, которые танцуют для себя.</p></section>';
+    if (mode === 'server') {
+      var login = ui.joinMode === 'login';
+      var error = ui.joinError ? '<div class="err" role="alert">' + esc(ui.joinError) + '</div>' : '';
+      var tabs = '<div class="seg" role="group" aria-label="Регистрация или вход"><button type="button" data-act="joinmode" data-id="register" aria-pressed="' + !login + '">Регистрация</button>' +
+        '<button type="button" data-act="joinmode" data-id="login" aria-pressed="' + login + '">Вход</button></div>';
+      var email = '<label class="field">Почта<input type="email" name="email" maxlength="254" autocomplete="email" inputmode="email" placeholder="name@example.com"></label>';
+      if (login) {
+        return intro + '<form class="card" data-form="join" novalidate>' + tabs + email +
+          '<label class="field">Пароль<input type="password" name="password" maxlength="200" autocomplete="current-password"></label>' + error +
+          '<button class="btn wide" type="submit"' + (ui.busy ? ' disabled' : '') + '>Войти</button>' +
+          '<p class="muted" style="font-size:13px">Забыли пароль? Напишите ' + esc(C.app.teacherDative) + ', и она выдаст временный.</p></form></main>';
+      }
+      return intro + '<form class="card" data-form="join" novalidate>' + tabs +
+        '<label class="field">Как вас зовут?<input type="text" name="name" maxlength="40" autocomplete="given-name" placeholder="Имя"></label>' + email +
+        '<label class="field">Пароль<input type="password" name="password" maxlength="200" autocomplete="new-password" placeholder="Не короче 8 символов"></label>' +
+        (inviteRequired ? '<label class="field">Код приглашения<input type="text" name="invite" maxlength="20" autocomplete="off" autocapitalize="characters" placeholder="Код от ' + esc(C.app.teacherGenitive) + '"></label>' : '') +
+        '<label class="opt"><input type="checkbox" name="adult">Мне есть 18 лет</label>' +
+        '<label class="opt"><input type="checkbox" name="rules">Я принимаю правила сообщества</label>' +
+        '<details><summary class="link" style="display:inline-flex;align-items:center">Читать правила</summary><ol>' + rules + '</ol></details>' + error +
+        '<button class="btn wide" type="submit"' + (ui.busy ? ' disabled' : '') + '>Создать аккаунт</button></form></main>';
+    }
+    return intro +
       '<form class="card" data-form="join" novalidate>' +
       '<label class="field">Как вас зовут?<input type="text" name="name" maxlength="40" autocomplete="given-name" placeholder="Имя"></label>' +
       '<label class="opt"><input type="checkbox" name="adult">Мне есть 18 лет</label>' +
@@ -297,8 +482,8 @@
       '<button class="rules" data-act="rules" aria-expanded="' + ui.rulesOpen + '">Правила сообщества<span class="sb" style="font-size:13px">' + (ui.rulesOpen ? 'Скрыть' : 'Читать') + '</span></button>' + rules + '</main>';
   }
 
-  function threadScreen(t) {
-    var out = C.messages[t.id].concat(state.mine[t.id] || []).map(function (m) {
+  function demoMessagesHtml(t) {
+    return C.messages[t.id].concat(state.mine[t.id] || []).map(function (m) {
       var mine = m.who === 'me', teacher = m.who === 'teacher', name = whoName(m.who), acc = C.accusative[name] || name;
       if (!mine && state.blocked[m.who]) {
         return '<div class="msg"><div class="note">Вы заблокировали ' + esc(acc) + '.<button data-act="unblock" data-id="' + esc(m.who) + '">Отменить</button></div></div>';
@@ -310,8 +495,33 @@
         (!mine && !teacher ? '<button class="icon" data-act="menu" data-id="' + m.id + '" aria-expanded="' + open + '" aria-label="Действия с сообщением: ' + esc(name) + '">' + I.dots + '</button>' : '') + '</div>' +
         (open ? '<div class="acts"><button data-act="report" data-id="' + m.id + '">Пожаловаться</button><button data-act="block" data-id="' + esc(m.who) + '">Заблокировать ' + esc(acc) + '</button></div>' : '') + '</div>';
     }).join('');
+  }
+  function messagesHtml(t) {
+    if (mode !== 'server') { return demoMessagesHtml(t); }
+    if (chat.error) { return '<p class="muted" style="text-align:center;margin-top:24px">' + esc(chat.error) + '</p>'; }
+    if (!chat.loaded) { return '<p class="muted" style="text-align:center;margin-top:24px">Загружаем сообщения…</p>'; }
+    if (!chat.list.length) { return '<p class="muted" style="text-align:center;margin-top:24px">Здесь пока тихо. Напишите первое сообщение.</p>'; }
+    var owner = me.role === 'owner';
+    return chat.list.map(function (m) {
+      var mine = m.memberId === me.id, id = String(m.id), who = String(m.memberId);
+      if (!mine && state.blocked[who]) {
+        return '<div class="msg"><div class="note">Сообщение скрыто: вы заблокировали эту участницу (' + esc(m.name) + ').<button data-act="unblock" data-id="' + who + '">Отменить</button></div></div>';
+      }
+      if (state.reported[id]) { return '<div class="msg"><div class="note">Вы пожаловались на это сообщение. Модератор его проверит.</div></div>'; }
+      var open = ui.menuId === id, acts = '';
+      if (mine || owner) { acts = '<button data-act="delmsg" data-id="' + id + '">Удалить сообщение</button>'; }
+      else if (!m.teacher) { acts = '<button data-act="report" data-id="' + id + '">Пожаловаться</button><button data-act="block" data-id="' + who + '">Заблокировать участницу</button>'; }
+      return '<div class="msg' + (mine ? ' mine' : '') + '"><div class="bub-row"><div class="bub">' +
+        (mine ? '' : '<span class="who">' + esc(m.name) + (m.teacher ? ' · Преподаватель' : '') + '</span>') + '<span>' + esc(m.text) + '</span><span class="when">' + when(m.at) + '</span></div>' +
+        (acts ? '<button class="icon" data-act="menu" data-id="' + id + '" aria-expanded="' + open + '" aria-label="Действия с сообщением: ' + esc(m.name) + '">' + I.dots + '</button>' : '') + '</div>' +
+        (open ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
+    }).join('');
+  }
+
+  function threadScreen(t) {
     return '<div class="bar-top"><a class="icon" href="#/community" aria-label="Все темы">' + I.back + '</a><h2>' + esc(t.name) + '</h2></div>' +
-      '<div class="msgs" id="msgs">' + out + '</div>' +
+      '<div class="msgs" id="msgs">' + messagesHtml(t) + '</div>' +
+      (ui.chatError ? '<div class="err" role="alert" style="padding:6px 16px">' + esc(ui.chatError) + '</div>' : '') +
       '<form class="composer" data-form="msg" data-id="' + t.id + '"><input type="text" name="text" aria-label="Напишите сообщение" placeholder="Напишите сообщение" autocomplete="off" maxlength="1000">' +
       '<button class="send" type="submit" aria-label="Отправить">' + I.send + '</button></form>';
   }
@@ -323,26 +533,45 @@
         '<label class="opt"><input type="radio" name="pay" value="card"' + (state.pay === 'card' ? ' checked' : '') + '>Банковская карта</label>' +
         '<label class="opt"><input type="radio" name="pay" value="other"' + (state.pay === 'other' ? ' checked' : '') + '>Оплата из России (способ уточняется)</label></fieldset>'
       : '';
-    var feedback = ui.sent
+    var server = mode === 'server';
+    var feedback = ui.sent && server
+      ? '<div class="tint" style="border-radius:16px;padding:18px;gap:6px"><div class="b">Спасибо, сообщение отправлено.</div><div>' + esc(C.app.teacher) + ' прочитает его лично.</div><button class="link" data-act="again">Написать ещё</button></div>'
+      : ui.sent
       ? '<div class="tint" style="border-radius:16px;padding:18px;gap:6px"><div class="b">Спасибо.</div><div>' + (ui.sentLink ? 'Откроется готовое сообщение для ' + esc(C.app.teacherGenitive) + '. Осталось нажать «Отправить».' : 'В демо-версии сообщение сохранено только на этом устройстве.') + '</div>' +
         (ui.sentLink ? '<a class="btn" target="_blank" rel="noopener" href="' + esc(ui.sentLink) + '">Открыть сообщение</a>' : '') + '<button class="link" data-act="again">Написать ещё</button></div>'
       : '<form class="card" data-form="feedback" novalidate><label class="field">Тема<select name="about"><option>Занятия</option><option>Сообщество</option><option>Что-то не работает</option><option>Идея</option></select></label>' +
         '<label class="field">Ваше сообщение<textarea name="text" rows="4" maxlength="2000" placeholder="Что сделало бы приложение лучше для вас?"></textarea></label>' +
-        (ui.needText ? '<div class="err" role="alert">Сначала напишите пару слов.</div>' : '') +
-        '<button class="btn wide" type="submit">Отправить ' + esc(C.app.teacherDative) + '</button></form>';
-    return '<header class="head who-row"><div class="avatar">' + I.person + '</div><div><h1 style="font-size:26px">' + esc(state.profile.name) + '</h1><div class="muted">Демо-профиль на этом устройстве</div></div></header>' +
+        (ui.needText ? '<div class="err" role="alert">' + esc(ui.formError || 'Сначала напишите пару слов.') + '</div>' : '') +
+        '<button class="btn wide" type="submit"' + (ui.busy ? ' disabled' : '') + '>Отправить ' + esc(C.app.teacherDative) + '</button></form>';
+    var plan = server
+      ? '<section class="sec"><h2>Подписка</h2><div class="card" style="padding:16px;gap:4px"><div class="b">Сейчас доступ открыт</div><div class="muted">Все занятия и чаты доступны участницам без оплаты. Оплата в приложении появится позже, мы предупредим заранее.</div></div></section>'
+      : '<section class="sec"><h2>Подписка</h2><div class="dark" style="gap:6px"><div class="serif it" style="font-size:22px">' + esc(C.plan.name) + '</div>' +
+        '<div style="font-size:14px;color:#F3DCE6">' + esc(C.plan.price) + ' · ' + esc(C.plan.note) + '</div>' +
+        '<button class="btn white" style="margin-top:8px" data-act="manage" aria-expanded="' + ui.manageOpen + '">' + (ui.manageOpen ? 'Закрыть' : 'Управлять подпиской') + '</button></div>' + manage + '</section>';
+    var note = ui.formNote ? '<div class="ok" role="status" style="padding:0 4px">' + esc(ui.formNote) + '</div>' : '';
+    var settings = !server
+      ? '<label class="switch sb">Новости недели на почту<input type="checkbox" name="email"' + (state.emailOn ? ' checked' : '') + '></label><button class="sb" type="button" data-act="logout">Выйти</button>'
+      : (me.role === 'owner' ? '<a class="sb" href="owner.html">Панель преподавателя' + I.chev + '</a>' : '') +
+        '<button class="sb" type="button" data-act="passopen" aria-expanded="' + ui.passOpen + '">Сменить пароль</button>' +
+        '<button class="sb" type="button" data-act="logout">Выйти</button>' +
+        (me.role === 'owner' ? '' : '<button class="sb" type="button" data-act="delopen" aria-expanded="' + ui.deleteOpen + '">Удалить аккаунт</button>');
+    var extra = !server ? '' : note +
+      (ui.passOpen ? '<form class="card" data-form="pass" novalidate><label class="field">Текущий пароль<input type="password" name="current" maxlength="200" autocomplete="current-password"></label>' +
+        '<label class="field">Новый пароль<input type="password" name="next" maxlength="200" autocomplete="new-password" placeholder="Не короче 8 символов"></label>' +
+        (ui.formError && !ui.needText ? '<div class="err" role="alert">' + esc(ui.formError) + '</div>' : '') +
+        '<button class="btn wide" type="submit"' + (ui.busy ? ' disabled' : '') + '>Сохранить пароль</button></form>' : '') +
+      (ui.deleteOpen ? '<div class="card" style="padding:16px;gap:10px"><div class="b">Удалить аккаунт?</div><div class="muted">Исчезнут ваш профиль, прогресс и все ваши сообщения в чатах. Это нельзя отменить.</div>' +
+        (ui.formError && !ui.needText ? '<div class="err" role="alert">' + esc(ui.formError) + '</div>' : '') +
+        '<button class="btn wide" type="button" data-act="delyes">Да, удалить навсегда</button><button class="btn wide line" type="button" data-act="delopen">Оставить</button></div>' : '');
+    return '<header class="head who-row"><div class="avatar">' + I.person + '</div><div><h1 style="font-size:26px">' + esc(state.profile.name) + '</h1><div class="muted">' + (server ? esc(me.email) + (me.role === 'owner' ? ' · Преподаватель' : '') : 'Демо-профиль на этом устройстве') + '</div></div></header>' +
       '<main class="scroll">' +
       '<section class="sec"><h2>Ваш прогресс</h2><div class="tiles">' +
       '<div class="card"><span class="num">' + st.count + '</span><span class="muted">занятий за неделю</span></div>' +
       '<div class="card"><span class="num">' + st.mins + '</span><span class="muted">минут за неделю</span></div>' +
       '<div class="card"><span class="num">' + st.streak + '</span><span class="muted">дней подряд</span></div></div></section>' +
-      '<section class="sec"><h2>Подписка</h2><div class="dark" style="gap:6px"><div class="serif it" style="font-size:22px">' + esc(C.plan.name) + '</div>' +
-      '<div style="font-size:14px;color:#F3DCE6">' + esc(C.plan.price) + ' · ' + esc(C.plan.note) + '</div>' +
-      '<button class="btn white" style="margin-top:8px" data-act="manage" aria-expanded="' + ui.manageOpen + '">' + (ui.manageOpen ? 'Закрыть' : 'Управлять подпиской') + '</button></div>' + manage + '</section>' +
+      plan +
       '<section class="sec"><h2>Обратная связь</h2>' + feedback + '</section>' +
-      '<section class="sec"><h2>Настройки</h2><div class="card rows">' +
-      '<label class="switch sb">Новости недели на почту<input type="checkbox" name="email"' + (state.emailOn ? ' checked' : '') + '></label>' +
-      '<button class="sb" type="button" data-act="logout">Выйти</button></div></section>' +
+      '<section class="sec"><h2>Настройки</h2><div class="card rows">' + settings + '</div>' + extra + '</section>' +
       '<p class="muted" style="text-align:center">Версия ' + VERSION + '</p></main>';
   }
 
@@ -353,18 +582,27 @@
     var r = route(), html, key = r.tab + '/' + (r.id || '');
     var scroller = view.querySelector('.scroll, .msgs');
     var y = keepScroll && scroller && key === lastKey ? scroller.scrollTop : 0;
-    var inClass = false;
+    var inClass = false, thread = null;
+    var draft = view.querySelector('.composer input');
+    draft = draft && key === lastKey ? draft.value : '';
+    if (!mode) { view.innerHTML = '<main class="scroll"><p class="muted" style="text-align:center;margin-top:40px">Загрузка…</p></main>'; nav.hidden = true; return; }
     if (!state.profile) { html = joinScreen(); key = 'join'; }
     else if (r.tab === 'classes') {
       var c = r.id && byId(C.classes, r.id), prog = r.id && byId(C.programs || [], r.id);
       inClass = !!c;
       html = c ? classScreen(c) : (prog ? programScreen(prog) : classesScreen());
     }
-    else if (r.tab === 'community') { var t = r.id && byId(C.topics, r.id); html = t ? threadScreen(t) : communityScreen(); }
+    else if (r.tab === 'community') {
+      thread = r.id && byId(C.topics, r.id);
+      if (thread && mode === 'server') { chatOpen(thread.id); }
+      html = thread ? threadScreen(thread) : communityScreen();
+    }
     else if (r.tab === 'profile') { html = profileScreen(); }
     else { html = r.id === 'updates' ? updatesScreen() : homeScreen(); }
     if (!inClass && player) { stopTicker(); player = null; }
+    if (!(thread && state.profile) && chat.topic) { chatStop(); }
     view.innerHTML = html;
+    if (draft && view.querySelector('.composer input')) { view.querySelector('.composer input').value = draft; }
     nav.hidden = !state.profile;
     nav.innerHTML = TABS.map(function (tab) {
       return '<a href="#/' + tab[0] + '"' + (tab[0] === r.tab ? ' aria-current="page"' : '') + '><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + tab[2] + '</svg>' + tab[1] + '</a>';
@@ -393,11 +631,31 @@
     else if (act === 'restart' && c) { goStep(c, 0); }
     else if (act === 'rules') { ui.rulesOpen = !ui.rulesOpen; }
     else if (act === 'menu') { ui.menuId = ui.menuId === id ? null : id; }
-    else if (act === 'report') { state.reported[id] = true; ui.menuId = null; save(); }
+    else if (act === 'report') { state.reported[id] = true; ui.menuId = null; save(); if (mode === 'server') { api('POST', '/messages/' + id + '/report').catch(function () {}); } }
+    else if (act === 'delmsg') {
+      ui.menuId = null;
+      api('DELETE', '/messages/' + id).then(function () {
+        chat.list = chat.list.filter(function (m) { return String(m.id) !== id; });
+        paintMessages();
+      }, function (err) { ui.chatError = err.message; render(true); });
+    }
+    else if (act === 'joinmode') { ui.joinMode = id; ui.joinError = ''; }
+    else if (act === 'passopen') { ui.passOpen = !ui.passOpen; ui.deleteOpen = false; ui.formError = ''; ui.formNote = ''; ui.needText = false; }
+    else if (act === 'delopen') { ui.deleteOpen = !ui.deleteOpen; ui.passOpen = false; ui.formError = ''; ui.formNote = ''; ui.needText = false; }
+    else if (act === 'delyes') {
+      api('DELETE', '/me').then(function () { signOutLocal(); location.hash = '#/home'; render(false); }, function (err) { ui.formError = err.message; render(true); });
+      return;
+    }
     else if (act === 'block') { state.blocked[id] = true; ui.menuId = null; save(); }
     else if (act === 'unblock') { delete state.blocked[id]; save(); }
     else if (act === 'manage') { ui.manageOpen = !ui.manageOpen; }
     else if (act === 'again') { ui.sent = false; }
+    else if (act === 'logout' && mode === 'server') {
+      // Send unsaved progress first, then end the session on the server and on this device.
+      var bye = function () { api('POST', '/logout').catch(function () {}); signOutLocal(); ui.joinMode = 'login'; location.hash = '#/home'; render(false); };
+      if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; var s = {}; SYNCED.forEach(function (k) { s[k] = state[k]; }); api('PUT', '/me/state', { state: s }).then(bye, bye); } else { bye(); }
+      return;
+    }
     else if (act === 'logout') { state.profile = null; save(); location.hash = '#/home'; }
     if ((act === 'save' || act === 'done') && el.classList.contains('wide')) {
       var onNow = act === 'save' ? !!state.saved[id] : !!state.done[id];
@@ -415,6 +673,42 @@
     if (!form) { return; }
     e.preventDefault();
     var kind = form.getAttribute('data-form');
+    if (ui.busy) { return; }
+    // Re-draw the screen without losing what is typed in the form.
+    var redraw = function () {
+      var values = {};
+      Array.prototype.forEach.call(form.elements, function (el) { if (el.name) { values[el.name] = el.type === 'checkbox' ? el.checked : el.value; } });
+      render(true);
+      var f = view.querySelector('[data-form=' + kind + ']');
+      if (f) { Object.keys(values).forEach(function (n) { if (f.elements[n]) { if (f.elements[n].type === 'checkbox') { f.elements[n].checked = values[n]; } else { f.elements[n].value = values[n]; } } }); }
+    };
+    var el = form.elements;
+    if (kind === 'join' && mode === 'server') {
+      var login = ui.joinMode === 'login', mail = el.email.value.trim(), pass = el.password.value;
+      ui.joinError = '';
+      if (!login && !el.name.value.trim()) { ui.joinError = 'Напишите, как к вам обращаться.'; }
+      else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) { ui.joinError = 'Проверьте адрес почты.'; }
+      else if (!login && pass.length < 8) { ui.joinError = 'Пароль должен быть не короче 8 символов.'; }
+      else if (login && !pass) { ui.joinError = 'Введите пароль.'; }
+      else if (!login && !el.adult.checked) { ui.joinError = 'Сообщество открыто только для женщин старше 18 лет.'; }
+      else if (!login && !el.rules.checked) { ui.joinError = 'Чтобы продолжить, примите правила сообщества.'; }
+      if (ui.joinError) { redraw(); return; }
+      ui.busy = true; redraw();
+      api('POST', login ? '/login' : '/register', login ? { email: mail, password: pass }
+        : { name: el.name.value.trim(), email: mail, password: pass, adult: true, rules: true, invite: el.invite ? el.invite.value.trim() : '' }).then(function (d) {
+        ui.busy = false; signIn(d); location.hash = '#/home'; render(false);
+      }, function (err) { ui.busy = false; ui.joinError = err.message; redraw(); });
+      return;
+    }
+    if (kind === 'pass') {
+      ui.formError = ''; ui.formNote = ''; ui.needText = false;
+      if (el.next.value.length < 8) { ui.formError = 'Новый пароль должен быть не короче 8 символов.'; redraw(); return; }
+      ui.busy = true; redraw();
+      api('POST', '/me/password', { current: el.current.value, next: el.next.value }).then(function () {
+        ui.busy = false; ui.passOpen = false; ui.formNote = 'Пароль изменён. На других устройствах нужно войти заново.'; render(true);
+      }, function (err) { ui.busy = false; ui.formError = err.message; redraw(); });
+      return;
+    }
     if (kind === 'join') {
       var name = form.elements.name.value.trim();
       if (!name) { ui.joinError = 'Напишите, как к вам обращаться.'; }
@@ -431,6 +725,18 @@
     if (kind === 'msg') {
       if (!text) { return; }
       var id = form.getAttribute('data-id');
+      if (mode === 'server') {
+        ui.busy = true; ui.chatError = '';
+        api('POST', '/topics/' + id + '/messages', { text: text }).then(function (d) {
+          ui.busy = false;
+          if (chat.topic === id) { chatMerge([d.message]); chat.loaded = true; }
+          var input = view.querySelector('.composer input');
+          if (input) { input.value = ''; }
+          render(false);
+          if (view.querySelector('.composer input')) { view.querySelector('.composer input').focus(); }
+        }, function (err) { ui.busy = false; ui.chatError = err.message; render(true); });
+        return;
+      }
       (state.mine[id] = state.mine[id] || []).push({ id: 'u' + Date.now(), who: 'me', text: text });
       save();
       render(false);
@@ -438,8 +744,15 @@
       box.scrollTop = box.scrollHeight;
       view.querySelector('.composer input').focus();
     } else {
+      ui.formError = '';
       if (!text) { ui.needText = true; render(true); view.querySelector('textarea').focus(); return; }
       var about = form.elements.about.value;
+      if (mode === 'server') {
+        ui.busy = true; ui.needText = false; redraw();
+        api('POST', '/feedback', { about: about, text: text }).then(function () { ui.busy = false; ui.sent = true; render(true); },
+          function (err) { ui.busy = false; ui.needText = true; ui.formError = err.message; redraw(); });
+        return;
+      }
       state.feedback.push({ about: about, text: text, at: new Date().toISOString() });
       save();
       ui.needText = false; ui.sent = true; ui.sentLink = contactLink(about, text);
@@ -463,9 +776,17 @@
     if (btn) { btn.setAttribute('aria-pressed', 'true'); btn.textContent = 'Пройдено ✓'; }
   }, true);
 
-  window.addEventListener('hashchange', function () { ui.menuId = null; render(false); });
-  document.addEventListener('visibilitychange', function () { if (document.hidden && player && player.running) { setRunning(false); render(true); } });
+  window.addEventListener('hashchange', function () { ui.menuId = null; ui.chatError = ''; render(false); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && player && player.running) { setRunning(false); render(true); }
+    if (document.hidden && syncTimer) { pushState(true); }
+    if (!document.hidden) { chatPoll(); }
+  });
+  window.addEventListener('online', function () { if (mode === 'server' && offline) { connect(); } });
+  if (mode === 'server') { applyContent(storedJson(KEY + '.content')); }
+  banner();
   render(false);
+  connect();
 
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch(function () { /* offline support is optional */ });
