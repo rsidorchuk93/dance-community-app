@@ -36,6 +36,27 @@ window.CONTENT = {
     }
   ],
 
+  // Where feedback goes. Fill in one: a Telegram username without @, or an email address.
+  // While both are empty, feedback is only saved on the member's device.
+  contact: { telegram: '', email: '' },
+
+  // Optional link to an existing Telegram group, for example 'https://t.me/+AbCdEf'.
+  community: { telegramGroup: '' },
+
+  // Multi-day programs built from the classes below, one class id per day.
+  programs: [
+    {
+      id: 'p1', title: 'Семь дней плавности',
+      about: 'Неделя для тех, кто начинает или возвращается. Каждый день одно короткое занятие: от разминки до первых волн руками.',
+      days: ['c1', 'c2', 's3', 'c4', 'c3', 's1', 'm4']
+    },
+    {
+      id: 'p2', title: 'Пять спокойных вечеров',
+      about: 'Растяжка и медитация по очереди, чтобы отпускать день и лучше спать.',
+      days: ['s1', 'm1', 's4', 'm2', 's2']
+    }
+  ],
+
   newThisWeek: ['c7', 's4', 'm4'],
   startWith: 'c1',
 
@@ -43,6 +64,8 @@ window.CONTENT = {
   levels: ['Начинающие', 'Продолжающие'],
 
   // steps: [what to do, seconds]. The seconds of all steps add up to mins * 60.
+  // video (optional): 'videos/c1.mp4' for a file in this repository, or an https link to a video file
+  // or to a player page on Rutube, VK Video, YouTube or Vimeo. With a video, the timer is replaced by it.
   classes: [
     {
       id: 'c1', title: 'Плавная разминка', cat: 'dance', level: 'Начинающие', mins: 8,

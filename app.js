@@ -3,11 +3,13 @@
 
   var C = window.CONTENT;
   var KEY = 'danceapp.v2';
-  var CATS = [['dance', C.catNames.dance], ['stretch', C.catNames.stretch], ['meditate', C.catNames.meditate], ['saved', 'Избранное']];
+  var VERSION = '0.3';
+  var CATS = [['dance', C.catNames.dance], ['stretch', C.catNames.stretch], ['meditate', C.catNames.meditate], ['programs', 'Программы'], ['saved', 'Избранное']];
+  var EMBED_HOSTS = ['rutube.ru', 'vk.com', 'vkvideo.ru', 'www.youtube.com', 'www.youtube-nocookie.com', 'player.vimeo.com'];
   var LEVELS = ['Все'].concat(C.levels);
 
   // Kept between visits on this device only; nothing is sent to a server.
-  var state = { profile: null, saved: {}, done: {}, last: null, mine: {}, reported: {}, blocked: {}, feedback: [], pay: 'card', emailOn: true, sound: true };
+  var state = { profile: null, saved: {}, done: {}, last: null, mine: {}, reported: {}, blocked: {}, feedback: [], pay: 'card', emailOn: true, sound: true, log: [] };
   try {
     var stored = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (stored && typeof stored === 'object') { Object.keys(state).forEach(function (k) { if (stored[k] !== undefined) { state[k] = stored[k]; } }); }
@@ -15,7 +17,7 @@
   function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* ignore */ } }
 
   // View-only state, reset on reload.
-  var ui = { updateOpen: false, cat: 'dance', level: 'Все', rulesOpen: false, menuId: null, manageOpen: false, sent: false, needText: false, joinError: '' };
+  var ui = { updateOpen: false, cat: 'dance', level: 'Все', rulesOpen: false, menuId: null, manageOpen: false, sent: false, sentLink: '', needText: false, joinError: '' };
   // The guided session that is open: class id, step index, seconds left, running, finished.
   var player = null, ticker = null, wakeLock = null, audio = null;
 
@@ -29,6 +31,50 @@
   function byId(list, id) { for (var i = 0; i < list.length; i++) { if (list[i].id === id) { return list[i]; } } return null; }
   function clock(sec) { var m = Math.floor(sec / 60), s = sec % 60; return m + ':' + (s < 10 ? '0' : '') + s; }
   function whoName(who) { return who === 'teacher' ? C.app.teacher : who; }
+
+  // Completions are logged by local calendar day so the profile can show this week and the streak.
+  function dayKey(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  function logDone(id) {
+    state.done[id] = true;
+    state.log.push({ id: id, day: dayKey(new Date()) });
+    if (state.log.length > 2000) { state.log = state.log.slice(-2000); }
+  }
+  function unlogDone(id) {
+    delete state.done[id];
+    for (var i = state.log.length - 1; i >= 0; i--) { if (state.log[i].id === id) { state.log.splice(i, 1); break; } }
+  }
+  function stats() {
+    var now = new Date(), monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+    var from = dayKey(monday), count = 0, mins = 0, days = {};
+    state.log.forEach(function (e) {
+      days[e.day] = true;
+      var c = byId(C.classes, e.id);
+      if (c && e.day >= from) { count++; mins += c.mins; }
+    });
+    var streak = 0, d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (!days[dayKey(d)]) { d.setDate(d.getDate() - 1); }
+    while (days[dayKey(d)]) { streak++; d.setDate(d.getDate() - 1); }
+    return { count: count, mins: mins, streak: streak };
+  }
+  function programProgress(p) {
+    var done = 0, next = -1;
+    p.days.forEach(function (id, i) { if (state.done[id]) { done++; } else if (next < 0) { next = i; } });
+    return { done: done, total: p.days.length, next: next };
+  }
+  // A class may carry a video: a file under videos/ or an https link to a file or to a known player page.
+  function videoBlock(c) {
+    var v = c.video || '';
+    if (!/^(https:\/\/|videos\/)/.test(v)) { return ''; }
+    if (/\.(mp4|webm|mov)(\?.*)?$/i.test(v)) { return '<video class="vid" controls playsinline preload="metadata" data-id="' + c.id + '" src="' + esc(v) + '"></video>'; }
+    if (EMBED_HOSTS.indexOf(v.split('/')[2]) === -1) { return ''; }
+    return '<iframe class="vid" src="' + esc(v) + '" title="' + esc(c.title) + '" allow="fullscreen; picture-in-picture; encrypted-media" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>';
+  }
+  function contactLink(about, text) {
+    var k = C.contact || {}, body = '[' + about + '] ' + text;
+    if (/^[A-Za-z0-9_]{4,32}$/.test(k.telegram || '')) { return 'https://t.me/' + k.telegram + '?text=' + encodeURIComponent(body); }
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(k.email || '')) { return 'mailto:' + k.email + '?subject=' + encodeURIComponent(C.app.name + ': ' + about) + '&body=' + encodeURIComponent(text); }
+    return '';
+  }
 
   var I = {
     play: '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="#fff"><path d="M8 5v14l11-7z"/></svg>',
@@ -87,7 +133,7 @@
   function goStep(c, i) {
     if (i >= c.steps.length) {
       player.finished = true; player.running = false; stopTicker();
-      state.done[c.id] = true; state.last = null; save(); beep();
+      logDone(c.id); state.last = null; save(); beep();
       return;
     }
     player.finished = false;
@@ -148,9 +194,22 @@
       '<main class="scroll">' +
       '<section class="tint"><div class="kicker">НОВОСТИ НЕДЕЛИ · ' + esc(u.dates.toUpperCase()) + '</div><h1>' + esc(u.title) + '</h1><p>' + esc(u.lead) + '</p>' + more +
       '<button class="btn" data-act="update" aria-expanded="' + ui.updateOpen + '">' + (ui.updateOpen ? 'Свернуть' : 'Читать новости') + '</button></section>' + cont +
+      programCard() +
       '<section class="sec"><h2>Новое на этой неделе</h2><div class="card rows">' + C.newThisWeek.map(classRow).join('') + '</div></section>' +
       '<section class="dark"><div class="kicker">ТЕМА НЕДЕЛИ</div><div class="serif it" style="font-size:21px;line-height:1.25">' + esc(u.question) + '</div>' +
       '<a class="btn white" href="#/community/growth">Перейти в чат</a></section></main>';
+  }
+
+  function programCard() {
+    var best = null, bestP = null;
+    (C.programs || []).forEach(function (p) {
+      var g = programProgress(p);
+      if (g.next >= 0 && (!bestP || g.done > bestP.done)) { best = p; bestP = g; }
+    });
+    if (!best) { return ''; }
+    return '<section class="sec"><h2>' + (bestP.done ? 'Ваша программа' : 'Попробуйте программу') + '</h2><a class="card cont" href="#/classes/' + best.id + '">' +
+      '<span class="col"><span class="b">' + esc(best.title) + '</span><span class="muted">День ' + (bestP.next + 1) + ' из ' + bestP.total + '</span>' +
+      '<span class="bar"><i style="width:' + Math.round(bestP.done / bestP.total * 100) + '%"></i></span></span>' + I.chev + '</a></section>';
   }
 
   function updatesScreen() {
@@ -165,7 +224,11 @@
     var cats = CATS.map(function (c) { return '<button data-act="cat" data-id="' + c[0] + '" aria-pressed="' + (ui.cat === c[0]) + '">' + c[1] + '</button>'; }).join('');
     var levels = ui.cat !== 'dance' ? '' : '<div class="pills" role="group" aria-label="Уровень">' +
       LEVELS.map(function (l) { return '<button data-act="level" data-id="' + l + '" aria-pressed="' + (ui.level === l) + '">' + l + '</button>'; }).join('') + '</div>';
-    var items = C.classes.filter(function (x) {
+    var items = ui.cat === 'programs' ? (C.programs || []).map(function (p) {
+      var g = programProgress(p);
+      return '<a class="card cont" href="#/classes/' + p.id + '"><span class="col"><span class="b">' + esc(p.title) + '</span>' +
+        '<span class="muted">' + g.total + ' дней · пройдено ' + g.done + '</span><span class="bar"><i style="width:' + Math.round(g.done / g.total * 100) + '%"></i></span></span>' + I.chev + '</a>';
+    }).join('') : C.classes.filter(function (x) {
       if (ui.cat === 'saved') { return !!state.saved[x.id]; }
       return x.cat === ui.cat && (ui.cat !== 'dance' || ui.level === 'Все' || x.level === ui.level);
     }).map(function (x) {
@@ -176,6 +239,21 @@
     }).join('');
     if (!items) { items = '<p class="muted" style="text-align:center;font-size:15px;margin-top:24px">Здесь пока пусто. Нажмите на сердечко у любого занятия, чтобы сохранить его.</p>'; }
     return '<header class="head"><h1>Занятия</h1><div class="seg" role="group" aria-label="Категория">' + cats + '</div>' + levels + '</header><main class="scroll tight">' + items + '</main>';
+  }
+
+  function programScreen(p) {
+    var g = programProgress(p);
+    var days = p.days.map(function (id, i) {
+      var c = byId(C.classes, id), done = !!state.done[id];
+      return '<a class="' + (i === g.next ? 'now' : '') + '" href="#/classes/' + id + '"><span class="col"><span class="kicker">ДЕНЬ ' + (i + 1) + '</span><span class="sb">' + esc(c.title) + '</span>' +
+        '<span class="muted">' + esc(meta(c)) + '</span></span>' + (done ? '<span class="ok">Пройдено</span>' : I.chev) + '</a>';
+    }).join('');
+    var cta = g.next < 0 ? '<div class="tint" style="border-radius:16px;padding:16px"><div class="b">Программа пройдена.</div><div>Можно повторить любой день или выбрать следующую программу.</div></div>'
+      : '<a class="btn wide" href="#/classes/' + p.days[g.next] + '">' + (g.done ? 'Продолжить: день ' : 'Начать: день ') + (g.next + 1) + '</a>';
+    return '<main class="scroll tight" style="padding-top:0"><div style="padding:12px 0 0;margin-left:-8px"><a class="back" href="#/classes">' + I.back + 'Все занятия</a></div>' +
+      '<h1>' + esc(p.title) + '</h1><p>' + esc(p.about) + '</p>' +
+      '<div class="muted">Пройдено ' + g.done + ' из ' + g.total + '</div><div class="bar" style="margin:0 0 6px"><i style="width:' + Math.round(g.done / g.total * 100) + '%"></i></div>' +
+      cta + '<div class="card rows prog">' + days + '</div></main>';
   }
 
   function classScreen(c) {
@@ -189,19 +267,22 @@
         '<div class="p-ctl"><button class="p-btn" data-act="prev" aria-label="Предыдущий шаг">' + I.prev + '</button>' +
         '<button class="play" data-act="play" aria-label="' + (p.running ? 'Пауза' : 'Начать') + '"><svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="#2A1A2E"><path d="' + (p.running ? 'M7 5h4v14H7zM13 5h4v14h-4z' : 'M8 5v14l11-7z') + '"/></svg></button>' +
         '<button class="p-btn" data-act="next" aria-label="Следующий шаг">' + I.next + '</button></div>';
-    var steps = c.steps.map(function (s, i) {
+    var vid = videoBlock(c);
+    var steps = vid ? c.steps.map(function (s) {
+      return '<li><span>' + esc(s[0]) + '</span><span class="muted">' + clock(s[1]) + '</span></li>';
+    }).join('') : c.steps.map(function (s, i) {
       var cls = p.finished || i < p.step ? 'past' : (i === p.step ? 'now' : '');
       return '<li class="' + cls + '"><button data-act="step" data-id="' + i + '"><span>' + esc(s[0]) + '</span><span class="muted">' + clock(s[1]) + '</span></button></li>';
     }).join('');
     return '<main class="scroll tight" style="padding:0 0 24px"><div style="padding:12px 12px 4px"><a class="back" href="#/classes">' + I.back + 'Все занятия</a></div>' +
-      '<div class="player ' + c.cat + '">' + stage + '</div>' +
+      (vid || '<div class="player ' + c.cat + '">' + stage + '</div>') +
       '<div class="pad"><h1 style="font-size:26px;line-height:1.2">' + esc(c.title) + '</h1><div class="muted">' + esc(meta(c)) + '</div>' +
       '<p>' + esc(c.about) + '</p><p class="muted" style="font-size:14px"><strong>Что понадобится.</strong> ' + esc(c.need) + '</p>' +
-      '<label class="opt" style="min-height:44px"><input type="checkbox" name="sound"' + (state.sound ? ' checked' : '') + '>Звуковой сигнал при смене шага</label>' +
-      '<h2>План занятия</h2><ol class="steps">' + steps + '</ol>' +
+      (vid ? '' : '<label class="opt" style="min-height:44px"><input type="checkbox" name="sound"' + (state.sound ? ' checked' : '') + '>Звуковой сигнал при смене шага</label>') +
+      '<h2>План занятия</h2><ol class="steps' + (vid ? ' plain' : '') + '">' + steps + '</ol>' +
       '<button class="btn wide" data-act="done" data-id="' + c.id + '" aria-pressed="' + done + '">' + (done ? 'Пройдено ✓' : 'Отметить пройденным') + '</button>' +
       '<button class="btn wide line" data-act="save" data-id="' + c.id + '" aria-pressed="' + on + '">' + (on ? 'В избранном' : 'Сохранить') + '</button>' +
-      '<p class="muted">Видеоуроки появятся в следующей версии. Это общие рекомендации по движению, а не медицинский совет. Остановитесь, если чувствуете боль.</p></div></main>';
+      '<p class="muted">' + (vid ? '' : 'К этому занятию пока нет видео, поэтому оно идёт по шагам с таймером. ') + 'Это общие рекомендации по движению, а не медицинский совет. Остановитесь, если чувствуете боль.</p></div></main>';
   }
 
   function communityScreen() {
@@ -211,7 +292,8 @@
     }).join('');
     var rules = ui.rulesOpen ? '<ol>' + C.rules.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ol>' : '';
     return '<header class="head" style="gap:6px"><h1>Сообщество</h1><p class="muted">Только для женщин 18+. Модератор читает каждую жалобу.</p></header>' +
-      '<main class="scroll tight"><h2 style="margin-top:4px">Чаты по темам</h2>' + topics +
+      '<main class="scroll tight">' + (/^https:\/\/t\.me\//.test((C.community || {}).telegramGroup || '') ? '<a class="btn wide" target="_blank" rel="noopener" href="' + esc(C.community.telegramGroup) + '">Общий чат в Telegram</a>' : '') +
+      '<h2 style="margin-top:4px">Чаты по темам</h2>' + topics +
       '<button class="rules" data-act="rules" aria-expanded="' + ui.rulesOpen + '">Правила сообщества<span class="sb" style="font-size:13px">' + (ui.rulesOpen ? 'Скрыть' : 'Читать') + '</span></button>' + rules + '</main>';
   }
 
@@ -235,15 +317,15 @@
   }
 
   function profileScreen() {
-    var doneCount = 0, mins = 0, savedCount = 0;
-    C.classes.forEach(function (c) { if (state.done[c.id]) { doneCount++; mins += c.mins; } if (state.saved[c.id]) { savedCount++; } });
+    var st = stats();
     var manage = ui.manageOpen
       ? '<fieldset class="card"><legend>Способ оплаты</legend>' +
         '<label class="opt"><input type="radio" name="pay" value="card"' + (state.pay === 'card' ? ' checked' : '') + '>Банковская карта</label>' +
         '<label class="opt"><input type="radio" name="pay" value="other"' + (state.pay === 'other' ? ' checked' : '') + '>Оплата из России (способ уточняется)</label></fieldset>'
       : '';
     var feedback = ui.sent
-      ? '<div class="tint" style="border-radius:16px;padding:18px;gap:6px"><div class="b">Спасибо.</div><div>В демо-версии сообщение сохранено только на этом устройстве.</div><button class="link" data-act="again">Написать ещё</button></div>'
+      ? '<div class="tint" style="border-radius:16px;padding:18px;gap:6px"><div class="b">Спасибо.</div><div>' + (ui.sentLink ? 'Откроется готовое сообщение для ' + esc(C.app.teacherGenitive) + '. Осталось нажать «Отправить».' : 'В демо-версии сообщение сохранено только на этом устройстве.') + '</div>' +
+        (ui.sentLink ? '<a class="btn" target="_blank" rel="noopener" href="' + esc(ui.sentLink) + '">Открыть сообщение</a>' : '') + '<button class="link" data-act="again">Написать ещё</button></div>'
       : '<form class="card" data-form="feedback" novalidate><label class="field">Тема<select name="about"><option>Занятия</option><option>Сообщество</option><option>Что-то не работает</option><option>Идея</option></select></label>' +
         '<label class="field">Ваше сообщение<textarea name="text" rows="4" maxlength="2000" placeholder="Что сделало бы приложение лучше для вас?"></textarea></label>' +
         (ui.needText ? '<div class="err" role="alert">Сначала напишите пару слов.</div>' : '') +
@@ -251,16 +333,17 @@
     return '<header class="head who-row"><div class="avatar">' + I.person + '</div><div><h1 style="font-size:26px">' + esc(state.profile.name) + '</h1><div class="muted">Демо-профиль на этом устройстве</div></div></header>' +
       '<main class="scroll">' +
       '<section class="sec"><h2>Ваш прогресс</h2><div class="tiles">' +
-      '<div class="card"><span class="num">' + doneCount + '</span><span class="muted">пройдено занятий</span></div>' +
-      '<div class="card"><span class="num">' + mins + '</span><span class="muted">минут в движении</span></div>' +
-      '<div class="card"><span class="num">' + savedCount + '</span><span class="muted">в избранном</span></div></div></section>' +
+      '<div class="card"><span class="num">' + st.count + '</span><span class="muted">занятий за неделю</span></div>' +
+      '<div class="card"><span class="num">' + st.mins + '</span><span class="muted">минут за неделю</span></div>' +
+      '<div class="card"><span class="num">' + st.streak + '</span><span class="muted">дней подряд</span></div></div></section>' +
       '<section class="sec"><h2>Подписка</h2><div class="dark" style="gap:6px"><div class="serif it" style="font-size:22px">' + esc(C.plan.name) + '</div>' +
       '<div style="font-size:14px;color:#F3DCE6">' + esc(C.plan.price) + ' · ' + esc(C.plan.note) + '</div>' +
       '<button class="btn white" style="margin-top:8px" data-act="manage" aria-expanded="' + ui.manageOpen + '">' + (ui.manageOpen ? 'Закрыть' : 'Управлять подпиской') + '</button></div>' + manage + '</section>' +
       '<section class="sec"><h2>Обратная связь</h2>' + feedback + '</section>' +
       '<section class="sec"><h2>Настройки</h2><div class="card rows">' +
       '<label class="switch sb">Новости недели на почту<input type="checkbox" name="email"' + (state.emailOn ? ' checked' : '') + '></label>' +
-      '<button class="sb" type="button" data-act="logout">Выйти</button></div></section></main>';
+      '<button class="sb" type="button" data-act="logout">Выйти</button></div></section>' +
+      '<p class="muted" style="text-align:center">Версия ' + VERSION + '</p></main>';
   }
 
   // ---------- render and events ----------
@@ -272,7 +355,11 @@
     var y = keepScroll && scroller && key === lastKey ? scroller.scrollTop : 0;
     var inClass = false;
     if (!state.profile) { html = joinScreen(); key = 'join'; }
-    else if (r.tab === 'classes') { var c = r.id && byId(C.classes, r.id); inClass = !!c; html = c ? classScreen(c) : classesScreen(); }
+    else if (r.tab === 'classes') {
+      var c = r.id && byId(C.classes, r.id), prog = r.id && byId(C.programs || [], r.id);
+      inClass = !!c;
+      html = c ? classScreen(c) : (prog ? programScreen(prog) : classesScreen());
+    }
     else if (r.tab === 'community') { var t = r.id && byId(C.topics, r.id); html = t ? threadScreen(t) : communityScreen(); }
     else if (r.tab === 'profile') { html = profileScreen(); }
     else { html = r.id === 'updates' ? updatesScreen() : homeScreen(); }
@@ -298,7 +385,7 @@
     else if (act === 'cat') { ui.cat = id; }
     else if (act === 'level') { ui.level = id; }
     else if (act === 'save') { toggle(state.saved, id); }
-    else if (act === 'done') { toggle(state.done, id); }
+    else if (act === 'done') { if (state.done[id]) { unlogDone(id); } else { logDone(id); } save(); }
     else if (act === 'play' && c) { setRunning(!player.running); if (player.running) { beep(); } }
     else if (act === 'prev' && c) { goStep(c, player.step - 1); }
     else if (act === 'next' && c) { goStep(c, player.step + 1); }
@@ -312,6 +399,12 @@
     else if (act === 'manage') { ui.manageOpen = !ui.manageOpen; }
     else if (act === 'again') { ui.sent = false; }
     else if (act === 'logout') { state.profile = null; save(); location.hash = '#/home'; }
+    if ((act === 'save' || act === 'done') && el.classList.contains('wide')) {
+      var onNow = act === 'save' ? !!state.saved[id] : !!state.done[id];
+      el.setAttribute('aria-pressed', onNow);
+      el.textContent = act === 'save' ? (onNow ? 'В избранном' : 'Сохранить') : (onNow ? 'Пройдено ✓' : 'Отметить пройденным');
+      return;
+    }
     render(true);
     var again = view.querySelector('[data-act="' + act + '"]' + (id ? '[data-id="' + id.replace(/"/g, '\\"') + '"]' : ''));
     if (again) { again.focus(); }
@@ -346,10 +439,12 @@
       view.querySelector('.composer input').focus();
     } else {
       if (!text) { ui.needText = true; render(true); view.querySelector('textarea').focus(); return; }
-      state.feedback.push({ about: form.elements.about.value, text: text, at: new Date().toISOString() });
+      var about = form.elements.about.value;
+      state.feedback.push({ about: about, text: text, at: new Date().toISOString() });
       save();
-      ui.needText = false; ui.sent = true;
+      ui.needText = false; ui.sent = true; ui.sentLink = contactLink(about, text);
       render(true);
+      if (ui.sentLink) { window.open(ui.sentLink, '_blank', 'noopener'); }
     }
   });
 
@@ -359,7 +454,20 @@
     else if (e.target.name === 'sound') { state.sound = e.target.checked; save(); }
   });
 
+  // Media events do not bubble, so listen in the capture phase.
+  view.addEventListener('ended', function (e) {
+    var id = e.target.getAttribute && e.target.getAttribute('data-id');
+    if (!id || !byId(C.classes, id)) { return; }
+    logDone(id); save();
+    var btn = view.querySelector('[data-act=done]');
+    if (btn) { btn.setAttribute('aria-pressed', 'true'); btn.textContent = 'Пройдено ✓'; }
+  }, true);
+
   window.addEventListener('hashchange', function () { ui.menuId = null; render(false); });
   document.addEventListener('visibilitychange', function () { if (document.hidden && player && player.running) { setRunning(false); render(true); } });
   render(false);
+
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('sw.js').catch(function () { /* offline support is optional */ });
+  }
 })();

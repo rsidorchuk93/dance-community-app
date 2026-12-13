@@ -117,3 +117,7 @@ summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:n
 .issue-body{padding:0 16px 16px;display:flex;flex-direction:column;gap:10px}
 .field input{width:100%;height:46px;padding:0 12px;border:1px solid #D9C8D2;border-radius:12px;background:#FBF6F8;font-size:15px;font-weight:400}
 form.card ol{padding-left:22px}
+.vid{display:block;flex:none;width:calc(100% - 40px);margin:0 20px;aspect-ratio:16/9;border:0;border-radius:16px;background:#000}
+.steps.plain li{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:40px;padding:6px 12px}
+.prog .now{background:#F6E1EA}
+.prog a:first-child{border-radius:15px 15px 0 0}.prog a:last-child{border-radius:0 0 15px 15px}
