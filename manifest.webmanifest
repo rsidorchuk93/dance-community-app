@@ -1,1 +1,1 @@
-{"name":"[НАЗВАНИЕ]","short_name":"[НАЗВАНИЕ]","lang":"ru","start_url":"./","scope":"./","display":"standalone","background_color":"#FBF6F8","theme_color":"#A81E55","icons":[{"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]}
+{"name":"Грация","short_name":"Грация","lang":"ru","start_url":"./","scope":"./","display":"standalone","background_color":"#FBF6F8","theme_color":"#A81E55","icons":[{"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]}
