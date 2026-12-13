@@ -166,7 +166,13 @@
   });
 
   render();
-  if (!token) { ui.stage = 'signin'; render(); return; }
+  fetch((API ? API + '/' : '') + 'api/health', { cache: 'no-store' }).then(function (res) { return res.ok ? res.json() : null; }, function () { return undefined; }).then(function (health) {
+    if (health === undefined) { view.innerHTML = shell('<div class="err" role="alert">Нет связи с сервером. Проверьте интернет и обновите страницу.</div>'); return; }
+    if (!health || health.ok !== true) { ui.stage = 'nosrv'; render(); return; }
+    if (!token) { ui.stage = 'signin'; render(); return; }
+    start();
+  });
+  function start() {
   api('GET', '/me').then(function (d) {
     me = d.member;
     if (me.role === 'owner') { return load(); }
@@ -176,4 +182,5 @@
     if (ui.stage === 'loading') { view.innerHTML = shell('<div class="err" role="alert">' + esc(err.message) + '</div>'); return; }
     render();
   });
+  }
 })();
