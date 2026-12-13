@@ -112,7 +112,8 @@ function auth(req, role) {
 const routes = [];
 const route = (method, pattern, handler) => routes.push({ method, pattern, handler });
 
-route('GET', /^\/api\/health$/, () => ({ ok: true, inviteRequired: !!getSetting('inviteRequired', false) }));
+const VERSION = require('../package.json').version;
+route('GET', /^\/api\/health$/, () => ({ ok: true, version: VERSION, inviteRequired: !!getSetting('inviteRequired', false) }));
 
 route('POST', /^\/api\/register$/, async ({ body, ip }) => {
   limit('reg:all', 300, 3600e3);

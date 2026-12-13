@@ -5,7 +5,7 @@ A web app for recorded dance, stretching and meditation classes with a women's c
 It runs in two ways:
 
 - **Demo (static hosting).** On GitHub Pages there is no server, so the app is a single-device demo with sample chat. Live demo: https://rsidorchuk93.github.io/dance-community-app/
-- **Real (with the server).** When the site is served by `server/server.js`, members register real accounts, the chat is shared between everyone, and the teacher has an owner panel. The app notices the server by itself.
+- **Real (with the server).** When the site is served by `server/server.js`, members register real accounts, the chat is shared between everyone, and the teacher has an owner panel. The app notices the server by itself. Live: https://dance-community-app.onrender.com
 
 ## What works in version 0.4
 
@@ -57,7 +57,7 @@ Going live, in order:
 The repository is ready for hosts that build from a `Dockerfile`. The container listens on port 8080 and keeps the database in `/data`, which must be a persistent disk. The container setup was checked by running the server with the same settings; the image build itself and both host files below have not been run on the hosts yet.
 
 - **Amvera Cloud (Russian host, the safer choice for members in Russia).** `amvera.yml` is included. Create a project, connect this repository in the project's «Репозиторий» tab (or push the code to the project's own git address), add the variable `OWNER_KEY`, and switch on the free domain.
-- **Render.** `render.yaml` is included: https://render.com/deploy?repo=https://github.com/rsidorchuk93/dance-community-app creates the service with a 1 GB disk and generates `OWNER_KEY` (read it on the service's Environment page). The disk needs a paid plan. Render sits behind Cloudflare, which providers in Russia have throttled since June 2025, so check from Russia before relying on it.
+- **Render (in use now).** `render.yaml` is included: https://render.com/deploy?repo=https://github.com/rsidorchuk93/dance-community-app creates the service with a 1 GB disk and generates `OWNER_KEY` (read it on the service's Environment page). The disk needs a paid plan. Render sits behind Cloudflare, which providers in Russia have throttled since June 2025, so check from Russia before relying on it.
 - **Any server with Docker.** `docker build -t dance-app . && docker run -d --restart always -p 80:8080 -v dance-data:/data -e OWNER_KEY="..." dance-app`, with HTTPS in front.
 
 Things to know before real members join:
